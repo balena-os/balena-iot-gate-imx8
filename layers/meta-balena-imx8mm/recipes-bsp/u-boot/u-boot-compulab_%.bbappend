@@ -70,3 +70,7 @@ SRC_URI:append = " \
 
 do_configure[nostamp] = "1"
 do_compile[nostamp] = "1"
+
+# Debugging aids, see u-boot-compulab-debug.inc
+UBOOT_COMPULAB_DEBUG ?= "0"
+require ${@'u-boot-compulab-debug.inc' if d.getVar('UBOOT_COMPULAB_DEBUG') == '1' else ''}
