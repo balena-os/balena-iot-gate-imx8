@@ -1,0 +1,428 @@
+From: guille-vega <guillermo.vega@balena.io>
+Subject: DEBUG: Trace the boot from the SPL to U-Boot proper
+
+Temporary, do not merge. U-Boot proper of the iot-gate-imx8 hangs after BL31
+when the board boots from the SD card (MMC1), without any readable output of
+its console, which is silent in the production configuration. Find where it
+stops:
+
+- the SPL prints the reset cause of the previous boot (SRC_SRSR) as soon as it
+  has a console, and clears it, so each boot shows its own
+- the SPL prints where it jumps to and the first words found at U-Boot and at
+  the FDT
+- U-Boot proper writes a marker to UART3 between the steps of init_sequence_f
+  and init_sequence_r and, before it relocates, the values that crt0 uses for
+  the new stack and gd, and the state of the console and the version string
+- everything that U-Boot proper asks its console to print is also written to
+  UART3 directly
+- panic() and a system reset write to UART3 their message, and the words of
+  the stack that point into U-Boot, as link addresses, to be looked up in the
+  symbols that the build prints in the log of do_compile
+
+---
+
+diff --git a/arch/arm/mach-imx/spl.c b/arch/arm/mach-imx/spl.c
+--- a/arch/arm/mach-imx/spl.c
++++ b/arch/arm/mach-imx/spl.c
+@@ -292,2 +292,12 @@
+ 
++	/* DEBUG ONLY, remove after the investigation: what is jumped to */
++	printf("DBG jump: entry 0x%lx load 0x%lx size 0x%lx fdt 0x%lx flags 0x%x\n",
++	       (ulong)spl_image->entry_point, (ulong)spl_image->load_addr,
++	       (ulong)spl_image->size, (ulong)spl_image->fdt_addr,
++	       spl_image->flags);
++	/* 0xedfe0dd0 read as a word is the magic of a valid FDT */
++	printf("DBG jump: words at U-Boot 0x%08x 0x%08x, at the FDT 0x%08x\n",
++	       *(u32 *)CONFIG_TEXT_BASE, *((u32 *)CONFIG_TEXT_BASE + 1),
++	       spl_image->fdt_addr ? *(u32 *)spl_image->fdt_addr : 0);
++
+ 	if (spl_image->flags & SPL_FIT_FOUND) {
+diff --git a/board/compulab/plat/imx8mm/spl/spl.c b/board/compulab/plat/imx8mm/spl/spl.c
+--- a/board/compulab/plat/imx8mm/spl/spl.c
++++ b/board/compulab/plat/imx8mm/spl/spl.c
+@@ -18,6 +18,7 @@
+ 
+ #include <power/pmic.h>
+ #include <power/bd71837.h>
++#include <asm/arch/imx-regs.h>
+ #include <asm/mach-imx/gpio.h>
+ #include <asm/mach-imx/mxc_i2c.h>
+ #include <fsl_esdhc_imx.h>
+@@ -256,6 +257,20 @@
+ 		hang();
+ 	}
+ 
++	{
++		/*
++		 * DEBUG ONLY, remove after the investigation: why the board
++		 * restarted, 0x1 power on, 0x8 IPP USER, 0x10 WDOG, 0x40 JTAG
++		 * SW, 0x80 WDOG3, 0x100 WDOG2. Clear it so that the next boot
++		 * shows only its own
++		 */
++		struct src *dbg_src = (struct src *)SRC_BASE_ADDR;
++		u32 dbg_srsr = readl(&dbg_src->srsr);
++
++		printf("DBG reset cause SRSR 0x%x\n", dbg_srsr);
++		writel(dbg_srsr, &dbg_src->srsr);
++	}
++
+ 	enable_tzc380();
+ 
+ 	setup_i2c(1, CONFIG_SYS_I2C_SPEED, 0x7f, &i2c_pad_info1);
+diff --git a/common/board_f.c b/common/board_f.c
+--- a/common/board_f.c
++++ b/common/board_f.c
+@@ -29,2 +29,3 @@
+ #include <init.h>
++#include <version_string.h>
+ #include <initcall.h>
+@@ -833,3 +834,174 @@
+ 
++/*
++ * DEBUG ONLY, remove after the investigation. Trace the boot of U-Boot proper
++ * writing directly to UART3 of the iot-gate-imx8, which the SPL leaves set
++ * up. The console is not available until serial_init() and console_init_f(),
++ * and its output has not been readable since then
++ */
++#define DBG_UART_BASE		0x30880000
++#define DBG_UART_UTXD		(DBG_UART_BASE + 0x40)
++#define DBG_UART_UTS		(DBG_UART_BASE + 0xb4)
++#define DBG_UART_UTS_TXFULL	(1 << 4)
++
++void dbg_pb_putc(char c);
++void dbg_pb_puts(const char *s);
++void dbg_pb_hex(ulong v);
++void dbg_pb_console_putc(char c);
++void dbg_pb_console_puts(const char *s);
++void dbg_pb_backtrace(void);
++
++void dbg_pb_putc(char c)
++{
++	unsigned int timeout = 100000;
++
++	while ((readl(DBG_UART_UTS) & DBG_UART_UTS_TXFULL) && --timeout)
++		;
++	writel(c, DBG_UART_UTXD);
++}
++
++void dbg_pb_puts(const char *s)
++{
++	while (*s) {
++		if (*s == '\n')
++			dbg_pb_putc('\r');
++		dbg_pb_putc(*s++);
++	}
++}
++
++void dbg_pb_hex(ulong v)
++{
++	int i;
++
++	for (i = sizeof(ulong) * 8 - 4; i >= 0; i -= 4)
++		dbg_pb_putc("0123456789abcdef"[(v >> i) & 0xf]);
++}
++
++/* What the console is asked to print, to see it whatever its state is */
++void dbg_pb_console_putc(char c)
++{
++	if (c == '\n')
++		dbg_pb_putc('\r');
++	dbg_pb_putc(c);
++}
++
++void dbg_pb_console_puts(const char *s)
++{
++	while (*s)
++		dbg_pb_console_putc(*s++);
++}
++
++/*
++ * The words on the stack that point into the text of U-Boot, as link addresses
++ * (the relocation offset removed) to be looked up in the symbols. They are the
++ * return addresses of the callers, in no guaranteed order, and some may be
++ * stale values left on the stack
++ */
++void dbg_pb_backtrace(void)
++{
++	ulong *sp = (ulong *)__builtin_frame_address(0);
++	ulong off = (gd->flags & GD_FLG_RELOC) ? gd->reloc_off : 0;
++	ulong lo = 0x40200000 + off;
++	ulong hi = lo + 0x140000;
++	int i, n = 0;
++
++	dbg_pb_puts("PB:bt");
++	for (i = 0; i < 256 && n < 24; i++) {
++		if (sp[i] >= lo && sp[i] < hi) {
++			dbg_pb_puts(" 0x");
++			dbg_pb_hex(sp[i] - off);
++			n++;
++		}
++	}
++	dbg_pb_puts("\n");
++}
++
++#define DBG_MARK(name) \
++static int dbg_mark_##name(void) \
++{ \
++	dbg_pb_puts("PB:" #name "\n"); \
++	return 0; \
++}
++
++DBG_MARK(start)
++DBG_MARK(cpu)
++DBG_MARK(dm)
++DBG_MARK(early)
++DBG_MARK(serial)
++
++/*
++ * Does the memory above 2 GB exist? Write two different words 2 GB apart, in
++ * memory that nothing uses yet, and read them back from the memory, not from
++ * the cache. If the second one shows in the first, the two addresses are the
++ * same memory, as in a board with half of the DDR that the SPL trained
++ */
++static int dbg_mark_dram(void)
++{
++	volatile u32 *lo = (volatile u32 *)0x70000000;
++	volatile u32 *hi = (volatile u32 *)0xf0000000;
++	u32 save_lo = *lo, save_hi = *hi;
++
++	*lo = 0x13572468;
++	*hi = 0x24681357;
++	flush_dcache_range((ulong)lo, (ulong)lo + 4);
++	flush_dcache_range((ulong)hi, (ulong)hi + 4);
++	invalidate_dcache_range((ulong)lo, (ulong)lo + 4);
++	invalidate_dcache_range((ulong)hi, (ulong)hi + 4);
++	dbg_pb_puts("PB:dram alias test: 0x70000000 reads 0x");
++	dbg_pb_hex(*lo);
++	dbg_pb_puts(", 0xf0000000 reads 0x");
++	dbg_pb_hex(*hi);
++	dbg_pb_puts(*lo == 0x24681357 ? ": SAME MEMORY, nothing above 2 GB\n" :
++		    ": different memory, 4 GB are there\n");
++	*lo = save_lo;
++	*hi = save_hi;
++	flush_dcache_range((ulong)lo, (ulong)lo + 4);
++	flush_dcache_range((ulong)hi, (ulong)hi + 4);
++	return 0;
++}
++
++/* The state of the console, and whether the version string reads well */
++static int dbg_mark_console(void)
++{
++	dbg_pb_puts("PB:console flags 0x");
++	dbg_pb_hex(gd->flags);
++	dbg_pb_puts(" have_console 0x");
++	dbg_pb_hex((ulong)gd->have_console);
++	dbg_pb_puts(" version [");
++	dbg_pb_puts(version_string);
++	dbg_pb_puts("]\n");
++	return 0;
++}
++
++/* 0xedfe0dd0 read as a word is the magic of a valid FDT */
++static int dbg_mark_fdt(void)
++{
++	dbg_pb_puts("PB:fdt blob 0x");
++	dbg_pb_hex((ulong)gd->fdt_blob);
++	dbg_pb_puts(" word 0x");
++	dbg_pb_hex(*(u32 *)gd->fdt_blob);
++	dbg_pb_puts("\n");
++	return 0;
++}
++
++/* What crt0 uses next: the new stack and gd, and where it relocates to */
++static int dbg_mark_reloc(void)
++{
++	dbg_pb_puts("PB:reloc ram_size 0x");
++	dbg_pb_hex((ulong)gd->ram_size);
++	dbg_pb_puts(" ram_top 0x");
++	dbg_pb_hex((ulong)gd->ram_top);
++	dbg_pb_puts(" relocaddr 0x");
++	dbg_pb_hex(gd->relocaddr);
++	dbg_pb_puts(" start_addr_sp 0x");
++	dbg_pb_hex(gd->start_addr_sp);
++	dbg_pb_puts(" new_gd 0x");
++	dbg_pb_hex((ulong)gd->new_gd);
++	dbg_pb_puts(" reloc_off 0x");
++	dbg_pb_hex(gd->reloc_off);
++	dbg_pb_puts("\n");
++	return 0;
++}
++
+ static const init_fnc_t init_sequence_f[] = {
++	dbg_mark_start,
+ 	setup_mon_len,
+@@ -838,2 +1010,3 @@
+ #endif
++	dbg_mark_fdt,
+ #ifdef CONFIG_TRACE_EARLY
+@@ -857,3 +1030,5 @@
+ 	mach_cpu_init,		/* SoC/machine dependent CPU setup */
++	dbg_mark_cpu,
+ 	initf_dm,
++	dbg_mark_dm,
+ #if defined(CONFIG_BOARD_EARLY_INIT_F)
+@@ -861,2 +1036,3 @@
+ #endif
++	dbg_mark_early,
+ #if defined(CONFIG_PPC) || defined(CONFIG_SYS_FSL_CLK) || defined(CONFIG_M68K)
+@@ -876,3 +1052,5 @@
+ #endif
++	dbg_mark_serial,
+ 	console_init_f,		/* stage 1 init of console */
++	dbg_mark_console,
+ 	display_options,	/* say that we are here */
+@@ -903,2 +1081,3 @@
+ 	dram_init,		/* configure available RAM banks */
++	dbg_mark_dram,
+ #ifdef CONFIG_POST
+@@ -973,2 +1152,3 @@
+ 	cyclic_unregister_all,
++	dbg_mark_reloc,
+ #if !defined(CONFIG_ARM) && !defined(CONFIG_SANDBOX) && \
+@@ -985,4 +1165,6 @@
+ 
+-	if (initcall_run_list(init_sequence_f))
++	if (initcall_run_list(init_sequence_f)) {
++		dbg_pb_puts("PB:init_sequence_f failed\n");
+ 		hang();
++	}
+ 
+diff --git a/common/board_r.c b/common/board_r.c
+--- a/common/board_r.c
++++ b/common/board_r.c
+@@ -639,3 +639,27 @@
+  */
++/*
++ * DEBUG ONLY, remove after the investigation. Markers of the steps after the
++ * relocation, written directly to UART3, see board_f.c
++ */
++void dbg_pb_puts(const char *s);
++
++#define DBG_MARK_R(name) \
++static int dbg_mark_r_##name(void) \
++{ \
++	dbg_pb_puts("PB:r:" #name "\n"); \
++	return 0; \
++}
++
++DBG_MARK_R(start)
++DBG_MARK_R(dm)
++DBG_MARK_R(board)
++DBG_MARK_R(serial)
++DBG_MARK_R(mmc)
++DBG_MARK_R(env)
++DBG_MARK_R(console)
++DBG_MARK_R(late)
++DBG_MARK_R(main)
++
+ static init_fnc_t init_sequence_r[] = {
++	dbg_mark_r_start,
+ 	initr_trace,
+@@ -674,2 +698,3 @@
+ #endif
++	dbg_mark_r_dm,
+ #ifdef CONFIG_ADDR_MAP
+@@ -680,2 +705,3 @@
+ #endif
++	dbg_mark_r_board,
+ 	/*
+@@ -699,2 +725,3 @@
+ 	serial_initialize,
++	dbg_mark_r_serial,
+ 	initr_announce,
+@@ -751,2 +778,3 @@
+ #endif
++	dbg_mark_r_mmc,
+ #ifdef CONFIG_XEN
+@@ -758,2 +786,3 @@
+ 	initr_env,
++	dbg_mark_r_env,
+ #ifdef CONFIG_SYS_MALLOC_BOOTPARAMS
+@@ -779,2 +808,3 @@
+ 	console_init_r,		/* fully init console as a device */
++	dbg_mark_r_console,
+ #ifdef CONFIG_DISPLAY_BOARDINFO_LATE
+@@ -804,2 +834,3 @@
+ #endif
++	dbg_mark_r_late,
+ #ifdef CONFIG_FSL_FASTBOOT
+@@ -851,2 +882,3 @@
+ #endif
++	dbg_mark_r_main,
+ 	run_main_loop,
+diff --git a/common/console.c b/common/console.c
+--- a/common/console.c
++++ b/common/console.c
+@@ -687,2 +687,8 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++/* DEBUG ONLY, remove after the investigation, see board_f.c */
++void dbg_pb_console_putc(char c);
++void dbg_pb_console_puts(const char *s);
++#endif
++
+ void putc(const char c)
+@@ -692,2 +698,5 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++	dbg_pb_console_putc(c);
++#endif
+ 	console_record_putc(c);
+@@ -733,2 +742,5 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++	dbg_pb_console_puts(s);
++#endif
+ 	console_record_puts(s);
+diff --git a/drivers/sysreset/sysreset-uclass.c b/drivers/sysreset/sysreset-uclass.c
+--- a/drivers/sysreset/sysreset-uclass.c
++++ b/drivers/sysreset/sysreset-uclass.c
+@@ -94,2 +94,9 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++/* DEBUG ONLY, remove after the investigation, see board_f.c */
++void dbg_pb_puts(const char *s);
++void dbg_pb_hex(ulong v);
++void dbg_pb_backtrace(void);
++#endif
++
+ void sysreset_walk_halt(enum sysreset_t type)
+@@ -98,2 +105,8 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++	dbg_pb_puts("PB:sysreset type 0x");
++	dbg_pb_hex(type);
++	dbg_pb_puts("\n");
++	dbg_pb_backtrace();
++#endif
+ 	ret = sysreset_walk(type);
+diff --git a/lib/panic.c b/lib/panic.c
+--- a/lib/panic.c
++++ b/lib/panic.c
+@@ -19,2 +19,8 @@
+ 
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++/* DEBUG ONLY, remove after the investigation, see board_f.c */
++void dbg_pb_puts(const char *s);
++void dbg_pb_backtrace(void);
++#endif
++
+ static void panic_finish(void) __attribute__ ((noreturn));
+@@ -37,2 +43,8 @@
+ {
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++	dbg_pb_puts("PB:panic_str [");
++	dbg_pb_puts(str);
++	dbg_pb_puts("]\n");
++	dbg_pb_backtrace();
++#endif
+ 	puts(str);
+@@ -43,2 +55,8 @@
+ {
++#if !defined(CONFIG_SPL_BUILD) && !defined(CONFIG_TPL_BUILD)
++	dbg_pb_puts("PB:panic fmt [");
++	dbg_pb_puts(fmt);
++	dbg_pb_puts("]\n");
++	dbg_pb_backtrace();
++#endif
+ #if CONFIG_IS_ENABLED(PRINTF)
