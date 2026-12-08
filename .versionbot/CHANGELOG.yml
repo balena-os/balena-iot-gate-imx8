@@ -1,4 +1,18 @@
 - commits:
+    - subject: "workflows: enable workflow call trigger"
+      hash: 628a4c6e729dcff0d5ae3bbbcb4f24bf259d662c
+      body: ""
+      footer:
+        Changelog-entry: "workflows: enable workflow call trigger"
+        changelog-entry: "workflows: enable workflow call trigger"
+        Signed-off-by: Ryan Cooke
+        signed-off-by: Ryan Cooke
+      author: Ryan Cooke
+      nested: []
+  version: 9.3.3+rev2
+  title: ""
+  date: 2026-12-08T18:00:49.406Z
+- commits:
     - subject: Update balena-yocto-scripts to bb941fbbf81d3a4dd1837ff211e7bfcb6e737741
       hash: ff499727ddc622348c56ee1fb868587a492b60f1
       body: Update balena-yocto-scripts
