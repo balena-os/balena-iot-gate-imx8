@@ -1,6 +1,21 @@
 Change log
 -----------
 
+# v9.4.1+rev3
+## (2026-12-18)
+
+
+<details>
+<summary> Update contracts to ea82246373e4e759b2e04f2d0507205f22a6e999 [balena-renovate[bot]] </summary>
+
+> ## contracts-2.0.153
+> ### (2026-12-15)
+> 
+> * hw.device-type: Add new public DT Forecr DSBOARD-ORNX Orin NX 16GB [Alexandru Costache]
+> 
+
+</details>
+
 # v9.4.1+rev2
 ## (2026-12-17)
 
