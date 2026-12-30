@@ -1,4 +1,31 @@
 - commits:
+    - subject: Update layers/meta-balena to 9370f98a2c5d860fa59f7cefe36264ebe1392c7a
+      hash: f02d40aaad849563d635b2bd58444c253d67f32d
+      body: Update layers/meta-balena
+      footer:
+        Changelog-entry: Update layers/meta-balena to 9370f98a2c5d860fa59f7cefe36264ebe1392c7a
+        changelog-entry: Update layers/meta-balena to 9370f98a2c5d860fa59f7cefe36264ebe1392c7a
+      author: balena-renovate[bot]
+      nested:
+        - commits:
+            - subject: "tests/disk-watchdog: Disable test on device which does not include
+                this component"
+              hash: 1b9a141abaa10c40f33447e1a5dfd380b967be30
+              body: ""
+              footer:
+                Change-type: patch
+                change-type: patch
+                Signed-off-by: Alexandru Costache <alexandru@balena.io>
+                signed-off-by: Alexandru Costache <alexandru@balena.io>
+              author: Alexandru
+              nested: []
+          version: meta-balena-9.4.9
+          title: ""
+          date: 2026-12-30T10:30:25.219Z
+  version: 9.4.9
+  title: ""
+  date: 2026-12-30T16:21:11.766Z
+- commits:
     - subject: Update balena-yocto-scripts to 0d6da848b46e1b399fc46fc5e0abfa4a50140166
       hash: c7d99d665f175dd0259d31dc6b139b248718c183
       body: Update balena-yocto-scripts
