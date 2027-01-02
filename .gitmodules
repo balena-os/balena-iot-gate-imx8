@@ -33,7 +33,7 @@
 [submodule "layers/meta-balena"]
 	path = layers/meta-balena
 	url = https://github.com/balena-os/meta-balena.git
-	branch = master
+	branch = 9.3.x
 [submodule "layers/meta-bsp-imx8mm"]
 	path = layers/meta-bsp-imx8mm
 	url = https://github.com/compulab-yokneam/meta-bsp-imx8mm.git
